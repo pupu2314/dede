@@ -326,11 +326,12 @@ function detect(src){
   const d=x.getImageData(0,0,w,h).data,N=w*h,g=new Uint8Array(N),hs=new Array(256).fill(0);
   for(let i=0;i<N;i++){const v=(d[i*4]*.3+d[i*4+1]*.59+d[i*4+2]*.11)|0;g[i]=v;hs[v]++}
   let sum=0;for(let i=0;i<256;i++)sum+=i*hs[i];
-  let sb=0,wb=0,best=0,th=128;
-  for(let i=0;i<256;i++){wb+=hs[i];if(!wb)continue;const wf=N-wb;if(!wf)break;sb+=i*hs[i];const mb=sb/wb,mf=(sum-sb)/wf,v=wb*wf*(mb-mf)**2;if(v>best){best=v;th=i}}
+  let sb=0,wb=0,best=0,th=128,cMB=0,cMF=0;
+  for(let i=0;i<256;i++){wb+=hs[i];if(!wb)continue;const wf=N-wb;if(!wf)break;sb+=i*hs[i];const mb=sb/wb,mf=(sum-sb)/wf,v=wb*wf*(mb-mf)**2;if(v>best){best=v;th=i;cMB=mb;cMF=mf}}
   const m=Math.round(w*.03);let n=0;
   for(let y=m;y<h-m;y++)for(let xx=m;xx<w-m;xx++)if(g[y*w+xx]<=th)n++;
-  if(n<1000)return{angle:0,conf:0};
+  // 空白頁／純色頁：對比不足、或二值化後大半頁面都被當成「線條」→ 不做傾斜偵測，角度固定為 0
+  if(n<1000||(cMF-cMB)<40||n/N>0.45)return{angle:0,conf:0,blank:true};
   const P=new Float32Array(n*2);let q0=0;
   for(let y=m;y<h-m;y++)for(let xx=m;xx<w-m;xx++)if(g[y*w+xx]<=th){P[q0++]=xx-w/2;P[q0++]=y-h/2}
   const off=Math.ceil(Math.hypot(w,h)/2)+2,sz=off*2+2,hy=new Int32Array(sz),hx=new Int32Array(sz);
@@ -357,9 +358,10 @@ async function autoDetect(it,onp){
     const bm=await createImageBitmap(it.file),k=Math.min(1,1400/bm.width),c=document.createElement('canvas');
     c.width=Math.round(bm.width*k);c.height=Math.round(bm.height*k);c.getContext('2d').drawImage(bm,0,0,c.width,c.height);bm.close();res.push(detect(c));
   }
-  const good=res.filter(r=>r.conf>=1.1);if(!good.length)return null;
+  const good=res.filter(r=>!r.blank&&r.conf>=1.1);
+  if(!good.length){it.angles=res.map(r=>r.blank?0:it.angles[res.indexOf(r)]);return null}
   const a=good.map(r=>r.angle).sort((p,q)=>p-q),med=a[a.length>>1];
-  it.angles=res.map(r=>r.conf>=1.1?r.angle:med);
+  it.angles=res.map(r=>r.blank?0:(r.conf>=1.1?r.angle:med));
   return{n:good.length,total:res.length};
 }
 $('det').onclick=async()=>{
