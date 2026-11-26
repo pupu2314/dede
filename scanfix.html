@@ -133,6 +133,9 @@ label input[type=checkbox],label input[type=radio]{accent-color:var(--primary);v
     <h3>04　多檔與大檔防護</h3>
     <label id="folderRow"><input type="checkbox" id="tofolder"> 多檔匯出時直接寫入資料夾（最省記憶體）</label>
     <div class="hint" id="folderHint">需 Chrome / Edge。匯出時選擇一個資料夾（請選子資料夾，勿直接選桌面或文件）；同名檔案不會被覆蓋，會自動加編號。</div>
+    <label id="replaceRow"><input type="checkbox" id="replace"> 取代原檔案（以校正後內容覆寫，檔名不變）</label>
+    <label id="backupRow" style="margin-left:22px"><input type="checkbox" id="backup"> 取代前先備份原檔至「原檔備份」子資料夾</label>
+    <div class="hint" id="replaceHint">勾選後，匯出時請選擇「原檔所在的資料夾」（僅比對該資料夾第一層）。檔名、檔案大小、修改時間都與載入的檔案相符才會覆寫，不符者會略過並列為失敗。覆寫完成的檔案會自動從清單移除。此操作無法復原，建議保留備份。</div>
     <label>ZIP 分卷上限　<input type="number" id="zipmb" min="50" max="2000" value="300"> MB</label>
     <div class="hint">未使用資料夾時，輸出累計達上限就先下載一個 ZIP 並釋放記憶體，避免全部堆在記憶體中。瀏覽器可能詢問是否允許下載多個檔案。</div>
     <div class="hint">加入檔案時，若單檔超過 200 MB、累計超過 800 MB 或超過 60 個檔案，會先提示；單檔超過 1.5 GB 一律不加入。單一檔案處理失敗不會中斷其他檔案。</div>
@@ -152,7 +155,7 @@ label input[type=checkbox],label input[type=radio]{accent-color:var(--primary);v
 const $=id=>document.getElementById(id);
 pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 const KEY='deskew_v4',MAXPX=50e6;
-let cfg={angle:0,mode:'h',dpi:300,maxdpi:0,fill:false,q:0.92,fit:true,ratio:2,lossless:true,tofolder:true,zipmb:300,gray:false,auto:true,perpage:false};
+let cfg={angle:0,mode:'h',dpi:300,maxdpi:0,fill:false,q:0.92,fit:true,ratio:2,lossless:true,tofolder:true,replace:false,backup:true,zipmb:300,gray:false,auto:true,perpage:false};
 try{Object.assign(cfg,JSON.parse(localStorage.getItem(KEY)||'{}'))}catch(e){}
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(cfg))}catch(e){}};
 let files=[],cur=-1,page=1,line=null,drag=null,zoom=1,base=null,loadTk=0,working=false;
@@ -162,12 +165,15 @@ const ovOff=()=>{$('ov').hidden=true};
 
 // ---------- 初始化 UI ----------
 document.querySelector(`input[name=mode][value=${cfg.mode}]`).checked=true;
-$('fill').checked=cfg.fill;$('dpi').value=cfg.dpi;$('maxdpi').value=cfg.maxdpi;$('fit').checked=cfg.fit;$('lossless').checked=cfg.lossless;$('tofolder').checked=cfg.tofolder;$('zipmb').value=cfg.zipmb;if(!window.showDirectoryPicker){$('folderRow').style.display='none';$('folderHint').style.display='none'}$('ratio').value=cfg.ratio;$('gray').checked=cfg.gray;$('auto').checked=cfg.auto;$('q').value=cfg.q;$('def').textContent=cfg.angle;$('ang').value=cfg.angle;
+$('fill').checked=cfg.fill;$('dpi').value=cfg.dpi;$('maxdpi').value=cfg.maxdpi;$('fit').checked=cfg.fit;$('lossless').checked=cfg.lossless;$('tofolder').checked=cfg.tofolder;$('replace').checked=cfg.replace;$('backup').checked=cfg.backup;$('zipmb').value=cfg.zipmb;if(!window.showDirectoryPicker){$('folderRow').style.display='none';$('folderHint').style.display='none'}
+const updRep=()=>{const on=!!window.showDirectoryPicker&&$('tofolder').checked;['replaceRow','backupRow','replaceHint'].forEach(id=>$(id).style.display=on?'':'none');$('backupRow').style.display=on&&$('replace').checked?'':'none'};updRep();$('ratio').value=cfg.ratio;$('gray').checked=cfg.gray;$('auto').checked=cfg.auto;$('q').value=cfg.q;$('def').textContent=cfg.angle;$('ang').value=cfg.angle;
 document.querySelectorAll('input[name=mode]').forEach(r=>r.onchange=()=>{cfg.mode=r.value;save();if(line)measure();});
 $('fill').onchange=()=>{cfg.fill=$('fill').checked;save();draw();};
 $('dpi').onchange=()=>{cfg.dpi=+$('dpi').value||300;save();};
 $('maxdpi').onchange=()=>{cfg.maxdpi=+$('maxdpi').value||0;save();};
-$('tofolder').onchange=()=>{cfg.tofolder=$('tofolder').checked;save();};
+$('tofolder').onchange=()=>{cfg.tofolder=$('tofolder').checked;save();updRep();};
+$('replace').onchange=()=>{cfg.replace=$('replace').checked;save();updRep();};
+$('backup').onchange=()=>{cfg.backup=$('backup').checked;save();};
 $('zipmb').onchange=()=>{cfg.zipmb=Math.max(50,+$('zipmb').value||300);save();};
 $('lossless').onchange=()=>{cfg.lossless=$('lossless').checked;save();};
 $('fit').onchange=()=>{cfg.fit=$('fit').checked;save();};
@@ -502,9 +508,12 @@ async function folderName(dir,name){
 $('go').onclick=async()=>{
   if(!files.length)return alert('請先加入檔案');
   if(working)return;
-  let dir=null;
+  let dir=null,rep=false,repN=0;
   if(files.length>1&&cfg.tofolder&&window.showDirectoryPicker){
+    rep=cfg.replace;
+    if(rep&&!confirm(`即將以校正後的內容「覆寫」原檔（共 ${files.length} 個檔案）。\n\n・請在下一步選擇原檔所在的資料夾\n・${cfg.backup?'原檔會先備份到該資料夾的「原檔備份」子資料夾':'未勾選備份，覆寫後無法復原'}\n\n確定要繼續嗎？`))return;
     try{dir=await showDirectoryPicker({mode:'readwrite'})}catch(e){if(e&&e.name==='AbortError')return;dir=null}
+    if(rep&&!dir){alert('無法開啟資料夾，未執行取代。');return}
   }
   working=true;
   const btn=$('go');btn.disabled=true;
@@ -525,7 +534,20 @@ $('go').onclick=async()=>{
       try{
         const o=await proc(it,n=>ov('匯出校正中',`檔案 ${i+1}/${files.length}：${it.name}\n第 ${n}/${it.pages} 頁`,(i+(n-1)/it.pages)/files.length));
         let name=o.name;lastName=name;
-        if(dir){
+        if(dir&&rep){
+          let fh;
+          try{fh=await dir.getFileHandle(it.name)}catch(e){throw new Error('所選資料夾中找不到同名原檔')}
+          const cf=await fh.getFile();
+          if(cf.size!==it.file.size||cf.lastModified!==it.file.lastModified)throw new Error('資料夾內的檔案與載入的檔案不符（大小或修改時間不同），已略過');
+          if(cfg.backup){
+            const bd=await dir.getDirectoryHandle('原檔備份',{create:true}),bn=await folderName(bd,it.name);
+            const bw=await (await bd.getFileHandle(bn,{create:true})).createWritable();
+            await bw.write(cf);await bw.close();
+          }
+          const w=await fh.createWritable();
+          await w.write(o.blob);await w.close();
+          it.replaced=true;name=it.name;repN++;
+        }else if(dir){
           name=await folderName(dir,name);
           const w=await (await dir.getFileHandle(name,{create:true})).createWritable();
           await w.write(o.blob);await w.close();
@@ -540,11 +562,17 @@ $('go').onclick=async()=>{
       if(files[cur]!==it)releaseDoc(it);
     }
     if(!dir&&files.length>1)await flush(true);
-    let msg=dir?`完成：${okN} 個檔案已寫入所選資料夾`:files.length===1?(okN?'完成：已下載 '+lastName:''):`完成：${okN} 個檔案已匯出為 ${part} 個 ZIP`;
+    let msg=dir&&rep?`完成：${repN} 個檔案已取代原檔`+(cfg.backup?'（原檔已備份至「原檔備份」）':'')+'，已自動從清單移除':dir?`完成：${okN} 個檔案已寫入所選資料夾`:files.length===1?(okN?'完成：已下載 '+lastName:''):`完成：${okN} 個檔案已匯出為 ${part} 個 ZIP`;
     if(failed.length){msg+=(msg?'；':'')+`失敗 ${failed.length} 個：`+failed.join('、');alert('以下檔案處理失敗，已略過：\n'+failed.join('\n'))}
     $('st').textContent=msg;
   }catch(e){console.error(e);$('st').textContent='發生錯誤：'+e.message}
   ovOff();working=false;btn.disabled=false;
+  if(rep&&files.some(f=>f.replaced)){
+    files.filter(f=>f.replaced).forEach(releaseDoc);
+    files=files.filter(f=>!f.replaced);
+    cur=-1;base=null;line=null;cv.width=cv.height=10;$('rd').textContent='';
+    if(files.length)select(0);else{renderList();upd()}
+  }
 };
 upd();
 </script>
