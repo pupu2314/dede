@@ -170,6 +170,7 @@
                     </div>
 
                     <div id="bw-settings" class="space-y-2">
+                        <p id="shadow-off-hint" class="hidden text-[11px] text-gray-500">去陰影已關閉：輸出灰階，下方參數不會套用。</p>
                         <div>
                             <div class="flex justify-between text-[11px] mb-0.5">
                                 <span class="text-gray-600">感應範圍 (Block Size)</span>
@@ -291,7 +292,6 @@
         let savedCorners = {}; 
         let candidateLists = {};   // 每張圖的偵測候選框清單
         let candidateIdx = {};     // 目前採用第幾個候選
-        let isModifiedSinceLastProcess = false; 
         let btnProcessMode = 'process'; // 'process' = 執行校正 / 'next' = 下一張
 
         let draggedIndex = null;
@@ -299,6 +299,7 @@
         let loadToken = 0;          // 每次載入新圖 +1，過期的非同步結果一律丟棄
         let rotations = {};         // 每張圖累計旋轉角度 (0/90/180/270)
         let manualParams = {};      // 每張圖手動調過的二值化參數
+        let resultSettings = {};    // 每張成品產生時使用的全域設定
         let dirtyFiles = {};        // 校正後又改過設定、尚未重新執行的圖
         let collageResultURL = null; // 結果區目前顯示拼貼時的成品
 
@@ -413,13 +414,30 @@
         });
 
         // 檢查未處理檔案的輔助函式 (下載/列印時呼叫)
-        function checkUnprocessedFiles(callback, actionName) {
+        function settingsKey() {
+            return [removeShadowCheck.checked, isBwMode, sharpenLevel.value].join('|');
+        }
+        function isStale(i) {
+            return !!processedResults[i] && (!!dirtyFiles[i] || resultSettings[i] !== settingsKey());
+        }
+
+        function checkUnprocessedFiles(callback, actionName, isBatch) {
             const totalCount = fileQueue.length;
             const processedCount = Object.keys(processedResults).length;
             
+            const notes = [];
             if (totalCount > 1 && processedCount < totalCount) {
-                const unprocessedCount = totalCount - processedCount;
-                showConfirmModal(`您上傳了 ${totalCount} 張照片，但還有 ${unprocessedCount} 張尚未校正。\n\n確定要略過它們，直接執行「${actionName}」嗎？`, callback);
+                notes.push(`還有 ${totalCount - processedCount} 張尚未校正，將會略過。`);
+            }
+            // 批次檢查全部成品；單張只檢查目前這張（拼貼圖不檢查）
+            const targets = isBatch ? Object.keys(processedResults).map(Number)
+                : (collageResultURL ? [] : [currentFileIndex]);
+            const stale = targets.filter(isStale).map(i => i + 1);
+            if (stale.length) {
+                notes.push(`第 ${stale.join('、')} 張在校正後又改過設定，輸出的仍是舊版本。`);
+            }
+            if (notes.length) {
+                showConfirmModal(`${notes.join('\n')}\n\n確定要直接執行「${actionName}」嗎？`, callback);
             } else {
                 callback();
             }
@@ -479,6 +497,14 @@
         cValueInput.addEventListener('input', (e) => { cValueVal.textContent = e.target.value; if (srcMat) { rememberManualParams(); markSettingsChanged(); } });
         removeShadowCheck.addEventListener('change', () => { if (srcMat) markSettingsChanged(); });
 
+        function syncParamUI() {
+            const on = removeShadowCheck.checked;
+            colorSettings.textContent = on ? '🎨 彩色去陰影模式已啟用' : '🎨 彩色模式（未啟用去陰影）';
+            document.getElementById('shadow-off-hint').classList.toggle('hidden', on);
+            [blockSizeInput, cValueInput, btnResetParams].forEach(el => el.disabled = !on || !srcMat);
+        }
+        removeShadowCheck.addEventListener('change', syncParamUI);
+
         // --- 多檔載入核心邏輯 ---
         function handleFiles(files) {
             if (!files || files.length === 0) return;
@@ -497,7 +523,7 @@
                     loadCurrentFile();
                 } else {
                     updateNavUI(); 
-                    if (btnProcessMode === 'process' && processedResults[currentFileIndex] && !dirtyFiles[currentFileIndex]) setProcessButtonMode('next');
+                    if (btnProcessMode === 'process' && processedResults[currentFileIndex] && !isStale(currentFileIndex)) setProcessButtonMode('next');
                 }
                 updateStatus(`已加入 ${addedCount} 張影像，共 ${fileQueue.length} 張`, "📥", "success");
             }
@@ -509,7 +535,6 @@
             if (!cvReady) { updateNavUI(); return; }
             const token = ++loadToken;
             const index = currentFileIndex;
-            isModifiedSinceLastProcess = !!dirtyFiles[index];
             collageResultURL = null;
             // 新圖載好前先清掉舊圖，避免操作到上一張
             if (srcMat) { srcMat.delete(); srcMat = null; }
@@ -541,7 +566,19 @@
                 img.onerror = fail;
                 img.onload = () => {
                     if (token !== loadToken) return;
-                    srcMat = cv.imread(img);
+                    try {
+                    const MAX_SIDE = 4000;
+                    const scale = Math.min(1, MAX_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
+                    if (scale < 1) {
+                        const small = document.createElement('canvas');
+                        small.width = Math.round(img.naturalWidth * scale);
+                        small.height = Math.round(img.naturalHeight * scale);
+                        small.getContext('2d').drawImage(img, 0, 0, small.width, small.height);
+                        srcMat = cv.imread(small);
+                        small.width = small.height = 0;
+                    } else {
+                        srcMat = cv.imread(img);
+                    }
                     if (rotations[index]) rotateMatInPlace(rotations[index]);
 
                     if (savedCorners[currentFileIndex]) {
@@ -584,9 +621,16 @@
 
                     if(processedResults[currentFileIndex]) {
                         showProcessedResult(processedResults[currentFileIndex]);
-                        setProcessButtonMode(dirtyFiles[index] ? 'process' : 'next');
+                        setProcessButtonMode(isStale(index) ? 'process' : 'next');
                     } else {
                         setProcessButtonMode('process');
+                    }
+                    syncParamUI();
+                    } catch (err) {
+                        console.error('影像分析失敗:', err);
+                        if (srcMat) { try { srcMat.delete(); } catch (_) {} srcMat = null; }
+                        corners = [];
+                        updateStatus(`[第 ${index+1} 張] 分析失敗，可能是影像太大或記憶體不足`, "⚠️");
                     }
                 };
                 img.src = event.target.result;
@@ -607,7 +651,6 @@
 
         // 任何會影響輸出結果的設定變更，都標記為未處理並把按鈕改回「執行校正」
         function markSettingsChanged() {
-            isModifiedSinceLastProcess = true;
             dirtyFiles[currentFileIndex] = true;
             setProcessButtonMode('process');
         }
@@ -631,29 +674,13 @@
         }
 
         btnPrevFile.addEventListener('click', () => {
-            const goPrev = () => {
-                if (currentFileIndex > 0) {
-                    currentFileIndex--;
-                    loadCurrentFile();
-                }
-            };
-            
-            if (isModifiedSinceLastProcess) {
-                showConfirmModal("您已調整過端點但尚未執行校正，確定要切換圖片嗎？\n(未執行的變更將會遺失)", goPrev);
-            } else {
-                goPrev();
+            if (currentFileIndex > 0) {
+                currentFileIndex--;
+                loadCurrentFile();
             }
         });
 
-        btnNextFile.addEventListener('click', () => {
-            const goNext = goToNextFile;
-
-            if (isModifiedSinceLastProcess) {
-                showConfirmModal("您已調整過端點但尚未執行校正，確定要切換圖片嗎？\n(未執行的變更將會遺失)", goNext);
-            } else {
-                goNext();
-            }
-        });
+        btnNextFile.addEventListener('click', goToNextFile);
 
         uploadInput.addEventListener('change', (e) => { handleFiles(e.target.files); e.target.value = ''; });
 
@@ -1476,6 +1503,7 @@
             let sd = std.data64F[0]; let m = mean.data64F[0];
             let recBlockSize = Math.max(21, Math.floor(Math.max(roi.cols, roi.rows) * 0.02));
             if (recBlockSize % 2 === 0) recBlockSize++;
+            recBlockSize = Math.min(recBlockSize, Number(blockSizeInput.max));
             
             let recCValue = sd > 50 ? 15 : sd > 35 ? 12 : sd > 20 ? 9 : 6;
             if (m > 200 && recCValue > 8) recCValue -= 2;
@@ -1738,12 +1766,12 @@
                     // 純黑白二值影像存 PNG（無壓縮雜訊、檔案更小）；彩色/灰階照片維持 JPEG
                     const dataURL = matToDataURL(finalRes, isBinary);
                     processedResults[currentFileIndex] = dataURL;
+                    resultSettings[currentFileIndex] = settingsKey();
                     delete dirtyFiles[currentFileIndex];
                     collageResultURL = null;
                     updateBatchUI();
                     showProcessedResult(dataURL);
 
-                    isModifiedSinceLastProcess = false;
                     setProcessButtonMode(currentFileIndex < fileQueue.length - 1 ? 'next' : 'process');
                     updateStatus(`第 ${currentFileIndex+1} 張校正完成！`, "✅", "success");
                 } catch (err) {
@@ -1850,7 +1878,7 @@
                     }, index * 300); 
                     index++;
                 }
-            }, "批次下載");
+            }, "批次下載", true);
         });
 
         function executePrint(dataUrls) {
@@ -1878,7 +1906,7 @@
             checkUnprocessedFiles(() => {
                 const urls = Object.keys(processedResults).map(k => processedResults[k]);
                 executePrint(urls);
-            }, "批次列印");
+            }, "批次列印", true);
         });
 
         function rotateMatInPlace(angle) {
