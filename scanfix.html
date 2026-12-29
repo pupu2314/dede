@@ -188,12 +188,33 @@ $('manual-tools').ontoggle=()=>{if($('manual-tools').open&&drag===null&&!line)se
 const updLL=()=>{$('llNote').style.display=cfg.lossless?'':'none'};updLL();
 
 // ---------- 檔案載入 ----------
-$('pick').onclick=()=>$('file').click();
-$('file').onchange=e=>{add([...e.target.files]);e.target.value='';};
+// 第一個加入檔案的控制代碼：資料夾視窗以它所在的資料夾為預設位置（僅 Chromium 支援；網頁讀不到實際路徑）
+let startHandle=null;
+const okName=n=>/\.(pdf|jpe?g|png)$/i.test(n);
+$('pick').onclick=async()=>{
+  if(!window.showOpenFilePicker)return $('file').click();
+  let hs,list;
+  try{
+    hs=await showOpenFilePicker({multiple:true,...(startHandle&&{startIn:startHandle}),types:[{description:'PDF / JPG / PNG',accept:{'application/pdf':['.pdf'],'image/jpeg':['.jpg','.jpeg'],'image/png':['.png']}}]});
+    list=await Promise.all(hs.map(h=>h.getFile()));
+  }catch(e){if(e.name!=='AbortError'){console.warn(e);$('file').click()}return}
+  if(!files.length&&!working)startHandle=hs[0];
+  add(list);
+};
+$('file').onchange=e=>{if(!files.length&&!working)startHandle=null;add([...e.target.files]);e.target.value='';};
 const dz=$('drop');
 ['dragenter','dragover'].forEach(t=>addEventListener(t,e=>{e.preventDefault();dz.classList.add('on')}));
 ['dragleave','drop'].forEach(t=>addEventListener(t,e=>{e.preventDefault();dz.classList.remove('on')}));
-addEventListener('drop',e=>add([...e.dataTransfer.files]));
+addEventListener('drop',e=>{
+  const list=[...e.dataTransfer.files];
+  if(!files.length&&!working){
+    startHandle=null;
+    // 控制代碼必須在 drop 事件中同步索取
+    const ps=[...e.dataTransfer.items].filter(i=>i.kind==='file'&&i.getAsFileSystemHandle).map(i=>i.getAsFileSystemHandle().catch(()=>null));
+    Promise.all(ps).then(hs=>{startHandle=hs.find(h=>h&&h.kind==='file'&&okName(h.name))||null});
+  }
+  add(list);
+});
 
 const WARN_FILE=200*1048576,WARN_TOTAL=800*1048576,WARN_COUNT=60,HARD_FILE=1.5*1024**3;
 function fmtMB(b){return (b/1048576).toFixed(b<10485760?1:0)+' MB'}
@@ -571,7 +592,10 @@ $('go').onclick=async()=>{
   if((files.length>1||cfg.replace)&&cfg.tofolder&&window.showDirectoryPicker){
     rep=cfg.replace;
     if(rep&&!confirm(`即將以校正後的內容「覆寫」原檔（共 ${files.length} 個檔案）。\n\n・請在下一步選擇原檔所在的資料夾\n・${cfg.backup?'原檔會先備份到該資料夾的「原檔備份」子資料夾':'未勾選備份，覆寫後無法復原'}\n\n確定要繼續嗎？`))return;
-    try{dir=await showDirectoryPicker({mode:'readwrite'})}catch(e){if(e&&e.name==='AbortError')return;dir=null}
+    try{
+      try{dir=await showDirectoryPicker({mode:'readwrite',...(startHandle&&{startIn:startHandle})})}
+      catch(e){if(e.name==='AbortError'||!startHandle)throw e;dir=await showDirectoryPicker({mode:'readwrite'})} // 原位置已失效時改用預設位置
+    }catch(e){if(e&&e.name==='AbortError')return;dir=null}
     if(rep&&!dir){alert('無法開啟資料夾，未執行取代。');return}
   }
   working=true;
