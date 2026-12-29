@@ -83,7 +83,7 @@ label input[type=checkbox],label input[type=radio]{accent-color:var(--primary);v
     <button id="prev" title="上一頁">← 上一頁</button><span id="pg"></span><button id="next" title="下一頁">下一頁 →</button>
     <span class="sep"></span><span class="hint">縮放</span><button id="zo" title="縮小">－</button><button id="zi" title="放大">＋</button>
     <span class="sep"></span>
-    <label style="margin:0"><input type="checkbox" id="view"> 校正預覽／格線</label>
+    <label style="margin:0"><input type="checkbox" id="view" checked> 校正預覽／格線</label>
     <span class="hint" id="tip">在原圖拖曳畫出基準線，可拖動端點微調</span>
   </div>
   <div id="wrap"><canvas id="cv" width="10" height="10"></canvas></div>
@@ -120,7 +120,8 @@ label input[type=checkbox],label input[type=radio]{accent-color:var(--primary);v
     <label><input type="checkbox" id="fill"> 放大裁切，消除四角白邊</label>
     <div class="hint">預設維持原頁面及像素尺寸，旋轉後露出的角落以白色補足。</div>
     <label><input type="checkbox" id="lossless"> PDF 無損模式（不重新壓縮）</label>
-    <div class="hint">保留原 PDF 內嵌圖片及文字內容。關閉後會將整頁轉成 JPEG，以下影像品質設定才會生效。</div>
+    <div class="hint">保留原 PDF 的圖片、文字與註解（註解位置不會跟著旋轉）。關閉後會將整頁轉成 JPEG。加密的 PDF 一律改用 JPEG 模式。</div>
+    <div class="hint" id="llNote" style="color:#b45309">無損模式開啟中：以下 DPI、JPEG 品質、灰階設定不套用於未加密的 PDF。</div>
     <label>備援 DPI　<input type="number" id="dpi" min="72" max="600" value="300"></label>
     <label>DPI 上限（0＝不限）　<input type="number" id="maxdpi" min="0" max="600" value="0"></label>
     <div class="hint">優先使用 PDF 內嵌掃描圖原生像素；偵測不到時使用備援 DPI。</div>
@@ -131,7 +132,7 @@ label input[type=checkbox],label input[type=radio]{accent-color:var(--primary);v
   </section>
   <section class="section">
     <h3>04　多檔與大檔防護</h3>
-    <label id="folderRow"><input type="checkbox" id="tofolder"> 多檔匯出時直接寫入資料夾（最省記憶體）</label>
+    <label id="folderRow"><input type="checkbox" id="tofolder"> 多檔匯出時直接寫入資料夾（最省記憶體；取代原檔也適用於單一檔案）</label>
     <div class="hint" id="folderHint">需 Chrome / Edge。匯出時選擇一個資料夾（請選子資料夾，勿直接選桌面或文件）；同名檔案不會被覆蓋，會自動加編號。</div>
     <label id="replaceRow"><input type="checkbox" id="replace"> 取代原檔案（以校正後內容覆寫，檔名不變）</label>
     <label id="backupRow" style="margin-left:22px"><input type="checkbox" id="backup"> 取代前先備份原檔至「原檔備份」子資料夾</label>
@@ -155,7 +156,7 @@ label input[type=checkbox],label input[type=radio]{accent-color:var(--primary);v
 const $=id=>document.getElementById(id);
 pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 const KEY='deskew_v4',MAXPX=50e6;
-let cfg={angle:0,mode:'h',dpi:300,maxdpi:0,fill:false,q:0.92,fit:true,ratio:2,lossless:true,tofolder:true,replace:false,backup:true,zipmb:300,gray:false,auto:true,perpage:false};
+let cfg={angle:0,mode:'h',dpi:300,maxdpi:0,fill:false,q:0.92,fit:true,ratio:2,lossless:true,tofolder:true,replace:false,backup:true,zipmb:300,gray:false,auto:true};
 try{Object.assign(cfg,JSON.parse(localStorage.getItem(KEY)||'{}'))}catch(e){}
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(cfg))}catch(e){}};
 let files=[],cur=-1,page=1,line=null,drag=null,zoom=1,base=null,loadTk=0,working=false;
@@ -167,7 +168,7 @@ const ovOff=()=>{$('ov').hidden=true};
 document.querySelector(`input[name=mode][value=${cfg.mode}]`).checked=true;
 $('fill').checked=cfg.fill;$('dpi').value=cfg.dpi;$('maxdpi').value=cfg.maxdpi;$('fit').checked=cfg.fit;$('lossless').checked=cfg.lossless;$('tofolder').checked=cfg.tofolder;$('replace').checked=cfg.replace;$('backup').checked=cfg.backup;$('zipmb').value=cfg.zipmb;if(!window.showDirectoryPicker){$('folderRow').style.display='none';$('folderHint').style.display='none'}
 const updRep=()=>{const on=!!window.showDirectoryPicker&&$('tofolder').checked;['replaceRow','backupRow','replaceHint'].forEach(id=>$(id).style.display=on?'':'none');$('backupRow').style.display=on&&$('replace').checked?'':'none'};updRep();$('ratio').value=cfg.ratio;$('gray').checked=cfg.gray;$('auto').checked=cfg.auto;$('q').value=cfg.q;$('def').textContent=cfg.angle;$('ang').value=cfg.angle;
-document.querySelectorAll('input[name=mode]').forEach(r=>r.onchange=()=>{cfg.mode=r.value;save();if(line)measure();});
+document.querySelectorAll('input[name=mode]').forEach(r=>r.onchange=()=>{cfg.mode=r.value;save();if(line)measure();else setView(false);});
 $('fill').onchange=()=>{cfg.fill=$('fill').checked;save();draw();};
 $('dpi').onchange=()=>{cfg.dpi=+$('dpi').value||300;save();};
 $('maxdpi').onchange=()=>{cfg.maxdpi=+$('maxdpi').value||0;save();};
@@ -175,13 +176,16 @@ $('tofolder').onchange=()=>{cfg.tofolder=$('tofolder').checked;save();updRep();}
 $('replace').onchange=()=>{cfg.replace=$('replace').checked;save();updRep();};
 $('backup').onchange=()=>{cfg.backup=$('backup').checked;save();};
 $('zipmb').onchange=()=>{cfg.zipmb=Math.max(50,+$('zipmb').value||300);save();};
-$('lossless').onchange=()=>{cfg.lossless=$('lossless').checked;save();};
+$('lossless').onchange=()=>{cfg.lossless=$('lossless').checked;save();updLL();draw();};
 $('fit').onchange=()=>{cfg.fit=$('fit').checked;save();};
 $('ratio').onchange=()=>{cfg.ratio=Math.max(.5,+$('ratio').value||2);save();};
-$('gray').onchange=()=>{cfg.gray=$('gray').checked;save();};
+$('gray').onchange=()=>{cfg.gray=$('gray').checked;save();draw();};
 $('auto').onchange=()=>{cfg.auto=$('auto').checked;save();};
 $('q').onchange=()=>{cfg.q=Math.min(1,Math.max(.5,+$('q').value||.92));save();};
 $('view').onchange=draw;
+const setView=v=>{$('view').checked=v;draw()};
+$('manual-tools').ontoggle=()=>{if($('manual-tools').open&&drag===null&&!line)setView(false)};
+const updLL=()=>{$('llNote').style.display=cfg.lossless?'':'none'};updLL();
 
 // ---------- 檔案載入 ----------
 $('pick').onclick=()=>$('file').click();
@@ -195,7 +199,7 @@ const WARN_FILE=200*1048576,WARN_TOTAL=800*1048576,WARN_COUNT=60,HARD_FILE=1.5*1
 function fmtMB(b){return (b/1048576).toFixed(b<10485760?1:0)+' MB'}
 const totalSize=()=>files.reduce((a,f)=>a+f.file.size,0);
 function ensureDoc(it){
-  if(!it.docP)it.docP=(async()=>{const d=await pdfjsLib.getDocument({data:await it.file.arrayBuffer()}).promise;it.doc=d;return d})();
+  if(!it.docP)it.docP=(async()=>{const d=await pdfjsLib.getDocument({data:await it.file.arrayBuffer(),isEvalSupported:false}).promise;it.doc=d;return d})();
   return it.docP;
 }
 function releaseDoc(it){
@@ -235,17 +239,20 @@ async function add(list){
     renderList();if(cur<0&&files.length)select(0);
     if(cfg.auto)for(let i=0;i<news.length;i++){
       const it=news[i];it.busy=true;renderList();
-      const r=await autoDetect(it,(j,t)=>ov('自動偵測傾斜',`檔案 ${i+1}/${news.length}：${it.name}\n第 ${j}/${t} 頁`,(i+(j-1)/t)/news.length));
-      if(!r)fail++;it.busy=false;if(files[cur]!==it)releaseDoc(it);
+      try{
+        if(!await autoDetect(it,(j,t)=>ov('自動偵測傾斜',`檔案 ${i+1}/${news.length}：${it.name}\n第 ${j}/${t} 頁`,(i+(j-1)/t)/news.length)))fail++;
+      }catch(e){console.error(e);fail++}
+      finally{it.busy=false;if(files[cur]!==it)releaseDoc(it)}
     }
   }catch(e){console.error(e);$('st').textContent='發生錯誤：'+e.message}
-  working=false;ovOff();renderList();upd();draw();
-  $('st').textContent=`已加入 ${news.length} 個檔案`+(cfg.auto?(fail?`；自動偵測：${fail} 個檔案線條不足，沿用預設角度`:'，已完成自動偵測'):'');
+  working=false;ovOff();renderList();upd();setView(true);
+  $('st').textContent=`已加入 ${news.length} 個檔案`+(cfg.auto?(fail?`；自動偵測：${fail} 個檔案線條不足或偵測失敗，沿用預設角度`:'，已完成自動偵測'):'');
 }
 function remove(i){
   const gone=files.splice(i,1)[0];if(gone&&gone.doc)gone.doc.destroy();
   if(!files.length){cur=-1;base=null;line=null;cv.width=cv.height=10;renderList();upd();return}
-  if(cur>=i)select(Math.min(Math.max(cur-(cur===i?0:1),0),files.length-1));else renderList();
+  if(i===cur){cur=-1;select(Math.min(i,files.length-1))}
+  else{if(i<cur)cur--;renderList()}
 }
 function renderList(){
   updSum();
@@ -260,7 +267,7 @@ function renderList(){
     ul.append(li);
   });
 }
-function select(i){if(files[cur]&&files[cur]!==files[i])releaseDoc(files[cur]);cur=i;page=1;line=null;$('rd').textContent='';renderList();loadBase();}
+function select(i){base=null;cv.width=cv.height=10;if(files[cur]&&files[cur]!==files[i])releaseDoc(files[cur]);cur=i;page=1;line=null;$('rd').textContent='';renderList();loadBase();}
 
 // ---------- 渲染 ----------
 async function render(it,n,scale,fitW){
@@ -272,31 +279,33 @@ async function render(it,n,scale,fitW){
   await p.render({canvasContext:x,viewport:vp}).promise;
   c.pw=pw;c.ph=ph;return c;
 }
-async function nativeDpi(it){
+// 掃描圖的解析度（像素／pt）。圖片合計覆蓋不到半頁（例如文字頁上的 logo）時回傳 0。
+// 尺寸直接取自繪圖指令參數，不等待圖片物件（跨頁共用圖片放在 commonObjs，等待會卡住）。
+async function scanScale(it,n){
   try{
-    const p=await (await ensureDoc(it)).getPage(1),ops=await p.getOperatorList(),O=pdfjsLib.OPS;let w=0;
+    const p=await (await ensureDoc(it)).getPage(n),ops=await p.getOperatorList(),O=pdfjsLib.OPS,T=pdfjsLib.Util.transform;
+    const vp=p.getViewport({scale:1}),pageArea=vp.width*vp.height;
+    let m=[1,0,0,1,0,0],cover=0,best=0;const st=[];
     for(let i=0;i<ops.fnArray.length;i++){
-      const f=ops.fnArray[i],a=ops.argsArray[i][0];
-      if(f===O.paintInlineImageXObject&&a)w=Math.max(w,a.width,a.height);
-      else if(f===O.paintImageXObject)await new Promise(r=>p.objs.get(a,x=>{if(x)w=Math.max(w,x.width,x.height);r()}));
+      const f=ops.fnArray[i],a=ops.argsArray[i];
+      if(f===O.save)st.push(m);
+      else if(f===O.restore)m=st.pop()||m;
+      else if(f===O.transform)m=T(m,a);
+      else if(f===O.paintFormXObjectBegin){st.push(m);if(a&&a[0])m=T(m,a[0])}
+      else if(f===O.paintFormXObjectEnd)m=st.pop()||m;
+      else{
+        let w=0,h=0;
+        if(f===O.paintImageXObject){w=a[1];h=a[2]}
+        else if(f===O.paintInlineImageXObject||f===O.paintImageMaskXObject){w=a[0].width;h=a[0].height}
+        const area=Math.abs(m[0]*m[3]-m[1]*m[2]);
+        if(w&&h&&area){cover+=area;if(area>=pageArea*.05)best=Math.max(best,Math.sqrt(w*h/area))}
+      }
     }
-    const vp=p.getViewport({scale:1});
-    return w?Math.round(w/(Math.max(vp.width,vp.height)/72)):0;
-  }catch(e){return 0}
+    return cover>=pageArea*.5?best:0;
+  }catch(e){console.warn(e);return 0}
 }
-async function pageScale(it,n){
-  try{
-    const p=await (await ensureDoc(it)).getPage(n),ops=await p.getOperatorList(),O=pdfjsLib.OPS;let w=0;
-    for(let i=0;i<ops.fnArray.length;i++){
-      const f=ops.fnArray[i],a=ops.argsArray[i][0];
-      if(f===O.paintInlineImageXObject&&a)w=Math.max(w,a.width,a.height);
-      else if(f===O.paintImageXObject)await new Promise(r=>p.objs.get(a,x=>{if(x)w=Math.max(w,x.width,x.height);r()}));
-    }
-    const vp=p.getViewport({scale:1});
-    if(w)return w/Math.max(vp.width,vp.height);
-  }catch(e){}
-  return (it.dpi||cfg.dpi)/72;
-}
+const nativeDpi=async it=>Math.round(await scanScale(it,1)*72);
+const pageScale=async(it,n)=>await scanScale(it,n)||cfg.dpi/72;
 async function encode(r,budget){
   const q=cfg.q,b=await toBlob(r,'image/jpeg',q);
   if(!cfg.fit||b.size<=budget)return b;
@@ -325,11 +334,9 @@ function rot(src,deg,fill,gray){
   return c;
 }
 // ---------- 自動偵測傾斜 ----------
-function detect(src){
-  const w=Math.min(1400,src.width),h=Math.round(src.height*w/src.width);
-  const c=document.createElement('canvas');c.width=w;c.height=h;
-  const x=c.getContext('2d',{willReadFrequently:true});x.fillStyle='#fff';x.fillRect(0,0,w,h);x.drawImage(src,0,0,w,h);
-  const d=x.getImageData(0,0,w,h).data,N=w*h,g=new Uint8Array(N),hs=new Array(256).fill(0);
+// 純運算，不碰 DOM：同一份程式供 Web Worker 與主執行緒備援使用
+function analyze(d,w,h){
+  const N=w*h,g=new Uint8Array(N),hs=new Array(256).fill(0);
   for(let i=0;i<N;i++){const v=(d[i*4]*.3+d[i*4+1]*.59+d[i*4+2]*.11)|0;g[i]=v;hs[v]++}
   let sum=0;for(let i=0;i<256;i++)sum+=i*hs[i];
   let sb=0,wb=0,best=0,th=128,cMB=0,cMF=0;
@@ -354,15 +361,35 @@ function detect(src){
   for(let a=ba-.2;a<=ba+.2001;a+=.02){const v=score(a,1);if(v>fb){fb=v;fa=a}}
   return{angle:Math.round(fa*100)/100,conf:Math.abs(fa)>=7.8?0:conf};
 }
-const detectOr=(c,def)=>{const r=detect(c);return r.conf>=1.1?r.angle:def};
+let dw,dwSeq=0;const pend=new Map();
+function getWorker(){
+  if(dw!==undefined)return dw;
+  try{
+    const url=URL.createObjectURL(new Blob([analyze.toString()+';onmessage=e=>{const{id,d,w,h}=e.data;try{postMessage({id,r:analyze(d,w,h)})}catch(err){postMessage({id,err:String(err)})}}'],{type:'text/javascript'}));
+    dw=new Worker(url);
+    dw.onmessage=e=>{const{id,r,err}=e.data,p=pend.get(id);if(!p)return;pend.delete(id);err?p.no(new Error(err)):p.ok(r)};
+    dw.onerror=e=>{console.warn('偵測 Worker 失敗，改在主執行緒執行',e.message);dw.terminate();dw=null;pend.forEach(p=>p.no(new Error('worker')));pend.clear()};
+  }catch(e){console.warn(e);dw=null}
+  return dw;
+}
+async function detect(src){
+  const w=Math.min(1400,src.width),h=Math.round(src.height*w/src.width);
+  const c=document.createElement('canvas');c.width=w;c.height=h;
+  const x=c.getContext('2d',{willReadFrequently:true});x.fillStyle='#fff';x.fillRect(0,0,w,h);x.drawImage(src,0,0,w,h);
+  const data=()=>x.getImageData(0,0,w,h).data,wk=getWorker();
+  if(wk)try{
+    return await new Promise((ok,no)=>{const id=++dwSeq,d=data();pend.set(id,{ok,no});wk.postMessage({id,d,w,h},[d.buffer])});
+  }catch(e){console.warn(e)}
+  return analyze(data(),w,h);
+}
 function angTxt(it){const mn=Math.min(...it.angles),mx=Math.max(...it.angles);return mn===mx?`${mn}°`:`${mn}～${mx}°（各頁不同）`}
 async function autoDetect(it,onp){
   const res=[];
   if(it.pdf){
-    for(let p=1;p<=it.pages;p++){if(onp)await onp(p,it.pages);const c=await render(it,p,0,1400);res.push(detect(c));c.width=0}
+    for(let p=1;p<=it.pages;p++){if(onp)await onp(p,it.pages);const c=await render(it,p,0,1400);res.push(await detect(c));c.width=0}
   }else{
     const bm=await createImageBitmap(it.file),k=Math.min(1,1400/bm.width),c=document.createElement('canvas');
-    c.width=Math.round(bm.width*k);c.height=Math.round(bm.height*k);c.getContext('2d').drawImage(bm,0,0,c.width,c.height);bm.close();res.push(detect(c));
+    c.width=Math.round(bm.width*k);c.height=Math.round(bm.height*k);c.getContext('2d').drawImage(bm,0,0,c.width,c.height);bm.close();res.push(await detect(c));
   }
   const good=res.filter(r=>!r.blank&&r.conf>=1.1);
   if(!good.length){it.angles=res.map(r=>r.blank?0:it.angles[res.indexOf(r)]);return null}
@@ -371,16 +398,23 @@ async function autoDetect(it,onp){
   return{n:good.length,total:res.length};
 }
 $('det').onclick=async()=>{
-  const it=files[cur];if(!it||working)return;working=true;let r;
-  try{r=await autoDetect(it,(j,t)=>ov('自動偵測傾斜',`${it.name}\n第 ${j}/${t} 頁`,(j-1)/t))}finally{ovOff();working=false}
-  renderList();upd();draw();
-  $('rd').textContent=r?`自動偵測完成：${angTxt(it)}（${r.n}/${r.total} 頁可信；線條不足的頁面沿用中位數）`:'找不到足夠的線條，請手動量測';
+  const it=files[cur];if(!it||working)return;working=true;let r,err;
+  try{r=await autoDetect(it,(j,t)=>ov('自動偵測傾斜',`${it.name}\n第 ${j}/${t} 頁`,(j-1)/t))}
+  catch(e){console.error(e);err=e}finally{ovOff();working=false}
+  renderList();upd();setView(true);
+  $('rd').textContent=err?'偵測失敗：'+err.message:r?`自動偵測完成：${angTxt(it)}（${r.n}/${r.total} 頁可信；線條不足的頁面沿用中位數）`:'找不到足夠的線條，請手動量測';
 };
 $('detall').onclick=async()=>{
-  if(working||!files.length)return;working=true;let ok=0;
-  try{for(let i=0;i<files.length;i++){const it=files[i];if(await autoDetect(it,(j,t)=>ov('自動偵測傾斜',`檔案 ${i+1}/${files.length}：${it.name}\n第 ${j}/${t} 頁`,(i+(j-1)/t)/files.length)))ok++}}
-  finally{ovOff();working=false}
-  renderList();upd();draw();$('st').textContent=`已偵測 ${ok}/${files.length} 個檔案`;
+  if(working||!files.length)return;working=true;let ok=0;const bad=[];
+  try{
+    for(let i=0;i<files.length;i++){
+      const it=files[i];
+      try{if(await autoDetect(it,(j,t)=>ov('自動偵測傾斜',`檔案 ${i+1}/${files.length}：${it.name}\n第 ${j}/${t} 頁`,(i+(j-1)/t)/files.length)))ok++}
+      catch(e){console.error(e);bad.push(it.name)}
+      finally{if(files[cur]!==it)releaseDoc(it)}
+    }
+  }finally{ovOff();working=false}
+  renderList();upd();setView(true);$('st').textContent=`已偵測 ${ok}/${files.length} 個檔案`+(bad.length?`；偵測失敗：${bad.join('、')}`:'');
 };
 function upd(){
   const it=files[cur];
@@ -391,7 +425,7 @@ function upd(){
 function draw(){
   if(!base)return;
   const view=$('view').checked,it=files[cur];
-  const src=view?rot(base,it.angles[page-1],cfg.fill):base;
+  const src=view?rot(base,it.angles[page-1],cfg.fill,cfg.gray&&!(it.pdf&&cfg.lossless)):base;
   if(cv.width!==src.width||cv.height!==src.height){cv.width=src.width;cv.height=src.height}
   const x=cv.getContext('2d');x.clearRect(0,0,cv.width,cv.height);x.drawImage(src,0,0);
   const lw=Math.max(1.5,cv.width/600);
@@ -403,8 +437,9 @@ function draw(){
     x.strokeStyle='#e00';x.lineWidth=lw;x.beginPath();x.moveTo(...line[0]);x.lineTo(...line[1]);x.stroke();
     x.fillStyle='#e00';line.forEach(p=>{x.beginPath();x.arc(p[0],p[1],lw*3,0,7);x.fill()});
   }
+  cv.style.cursor=view?'pointer':'crosshair';
   cv.style.width=Math.max(300,$('wrap').clientWidth-40)*zoom+'px';
-  $('tip').textContent=view?'這是校正後預覽；取消勾選可回到原圖重新量測':'在「原圖」上拖曳畫一條基準線（拖端點可微調）';
+  $('tip').textContent=view?'校正後預覽；點一下畫面可回到原圖手動量測':'在「原圖」上拖曳畫一條基準線（拖端點可微調）';
 }
 $('zi').onclick=()=>{zoom=Math.min(5,zoom*1.25);draw()};
 $('zo').onclick=()=>{zoom=Math.max(.4,zoom/1.25);draw()};
@@ -415,7 +450,8 @@ addEventListener('resize',draw);
 // ---------- 基準線 ----------
 const pt=e=>{const r=cv.getBoundingClientRect();return[(e.clientX-r.left)*cv.width/r.width,(e.clientY-r.top)*cv.height/r.height]};
 cv.onpointerdown=e=>{
-  if(!base||$('view').checked)return;
+  if(!base)return;
+  if($('view').checked){setView(false);return} // 預覽中點一下：回原圖量測
   $('manual-tools').open=true;
   cv.setPointerCapture(e.pointerId);
   const p=pt(e),tol=14*cv.width/cv.getBoundingClientRect().width;drag=null;
@@ -423,7 +459,8 @@ cv.onpointerdown=e=>{
   if(drag===null){line=[p,p.slice()];drag=1}
   draw();
 };
-cv.onpointermove=e=>{if(drag===null)return;line[drag]=pt(e);draw()};
+let raf=0;
+cv.onpointermove=e=>{if(drag===null)return;line[drag]=pt(e);if(!raf)raf=requestAnimationFrame(()=>{raf=0;draw()})};
 cv.onpointerup=()=>{if(drag===null)return;drag=null;measure()};
 cv.onpointercancel=cv.onpointerup;
 function measure(){
@@ -438,14 +475,17 @@ function measure(){
 function setAngle(v){
   v=Math.max(-45,Math.min(45,Math.round((+v||0)*1000)/1000))+0;
   if(cur>=0)files[cur].angles[page-1]=v;
-  cfg.angle=v;save();$('def').textContent=v;$('ang').value=v;renderList();draw();
+  cfg.angle=v;save();$('def').textContent=v;$('ang').value=v;renderList();setView(true);
 }
 $('ang').onchange=()=>setAngle($('ang').value);
 $('m1').onclick=()=>setAngle((+$('ang').value)-.05);
 $('p1').onclick=()=>setAngle((+$('ang').value)+.05);
 $('z0').onclick=()=>setAngle(0);
-$('all').onclick=()=>{files.forEach(f=>f.angles.fill(cfg.angle));renderList();draw()};
-$('allpg').onclick=()=>{const it=files[cur];if(!it)return;it.angles.fill(it.angles[page-1]);renderList();draw()};
+$('all').onclick=()=>{
+  const v=files[cur]?files[cur].angles[page-1]:cfg.angle;
+  files.forEach(f=>f.angles.fill(v));cfg.angle=v;save();$('def').textContent=v;renderList();setView(true);
+};
+$('allpg').onclick=()=>{const it=files[cur];if(!it)return;it.angles.fill(it.angles[page-1]);renderList();setView(true)};
 
 // ---------- 匯出 ----------
 const nm=(n,ext)=>n.replace(/\.[^.]+$/,'')+'_校正'+ext;
@@ -460,9 +500,37 @@ async function setDpi(blob,dpi){
   if(b[2]===0xFF&&b[3]===0xE0&&b[6]===0x4A){b[13]=1;b[14]=b[16]=dpi>>8;b[15]=b[17]=dpi&255}
   return new Blob([b],{type:'image/jpeg'});
 }
+// 直接在原頁面內容外包一層旋轉矩陣，保留註解、書籤、表單等文件結構
+async function lossless(it,doc,fill,onp){
+  const L=PDFLib,ctx=doc.context,pages=doc.getPages(),key=L.PDFName.of('Contents');
+  let changed=0,annot=0;
+  for(let n=1;n<=pages.length;n++){
+    onp&&await onp(n);
+    const ang=it.angles[n-1];if(!ang)continue;
+    const pg=pages[n-1],mb=pg.getMediaBox(),cb=pg.getCropBox();
+    // 可見範圍＝CropBox 與 MediaBox 的交集（與預覽一致）
+    const bx=Math.max(mb.x,cb.x),by=Math.max(mb.y,cb.y),w=Math.min(mb.x+mb.width,cb.x+cb.width)-bx,h=Math.min(mb.y+mb.height,cb.y+cb.height)-by;
+    const th=-ang*Math.PI/180,sc=fill?Math.abs(Math.cos(th))+Math.abs(Math.sin(th))*Math.max(w/h,h/w):1;
+    const a=sc*Math.cos(th),b=sc*Math.sin(th),cx=bx+w/2,cy=by+h/2;
+    const head=ctx.register(ctx.contentStream([L.pushGraphicsState(),L.concatTransformationMatrix(a,b,-b,a,cx-a*cx+b*cy,cy-b*cx-a*cy),L.rectangle(bx,by,w,h),L.clip(),L.endPath()]));
+    const tail=ctx.register(ctx.contentStream([L.popGraphicsState()]));
+    const raw=pg.node.get(key),obj=raw&&ctx.lookup(raw);
+    const old=obj instanceof L.PDFArray?obj.asArray():raw?[raw]:[];
+    pg.node.set(key,ctx.obj([head,...old,tail]));
+    changed++;
+    const an=pg.node.Annots();
+    if(an)for(let i=0;i<an.size();i++){const d=an.lookup(i);if(d&&d.get&&String(d.get(L.PDFName.of('Subtype')))!=='/Link'){annot++;break}}
+  }
+  if(!changed)return{name:nm(it.name,'.pdf'),blob:it.file,same:true};
+  return{name:nm(it.name,'.pdf'),blob:new Blob([await doc.save()],{type:'application/pdf'}),annot};
+}
 async function proc(it,onp){
-  const fill=cfg.fill,q=cfg.q;
+  const fill=cfg.fill;
   if(!it.pdf){
+    if(!it.angles[0]&&!cfg.gray){
+      const ext=(it.name.match(/\.[^.]+$/)||[''])[0].toLowerCase();
+      return{name:nm(it.name,ext),blob:it.file,same:true};
+    }
     const png=/png$/i.test(it.file.type)||/\.png$/i.test(it.name);
     const bm=await createImageBitmap(it.file),out=rot(bm,it.angles[0],fill,cfg.gray);bm.close();
     let blob=png?await toBlob(out,'image/png'):await encode(out,it.file.size*cfg.ratio);
@@ -471,20 +539,11 @@ async function proc(it,onp){
     const ext=(it.name.match(/\.[^.]+$/)||[png?'.png':'.jpg'])[0].toLowerCase();
     return{name:nm(it.name,ext),blob};
   }
+  let enc=false;
   if(cfg.lossless){
-    const src=await PDFLib.PDFDocument.load(await it.file.arrayBuffer(),{ignoreEncryption:true});
-    const lo=await PDFLib.PDFDocument.create(),sps=src.getPages();
-    for(let n=1;n<=sps.length;n++){
-      onp&&await onp(n);
-      const ang=it.angles[n-1];
-      const sp=sps[n-1],{width:w,height:h}=sp.getSize(),emb=await lo.embedPage(sp);
-      const th=-ang*Math.PI/180,cs=Math.cos(th),sn=Math.sin(th),cx=w/2,cy=h/2;
-      const sc=fill?Math.abs(Math.cos(th))+Math.abs(Math.sin(th))*Math.max(w/h,h/w):1;
-      const x=cx-sc*(cs*cx-sn*cy),y=cy-sc*(sn*cx+cs*cy);
-      const pg=lo.addPage([w,h]),rr=sp.getRotation().angle;if(rr)pg.setRotation(PDFLib.degrees(rr));
-      pg.drawPage(emb,{x,y,xScale:sc,yScale:sc,rotate:PDFLib.radians(th)});
-    }
-    return{name:nm(it.name,'.pdf'),blob:new Blob([await lo.save()],{type:'application/pdf'})};
+    const doc=await PDFLib.PDFDocument.load(await it.file.arrayBuffer(),{ignoreEncryption:true,updateMetadata:false});
+    if(doc.isEncrypted)enc=true;
+    else return lossless(it,doc,fill,onp);
   }
   const out=await PDFLib.PDFDocument.create(),budget=it.file.size/it.pages*cfg.ratio;
   for(let n=1;n<=it.pages;n++){
@@ -495,7 +554,7 @@ async function proc(it,onp){
     const pg=out.addPage([c.pw,c.ph]);pg.drawImage(img,{x:0,y:0,width:c.pw,height:c.ph});
     c.width=r.width=0;
   }
-  return{name:nm(it.name,'.pdf'),blob:new Blob([await out.save()],{type:'application/pdf'})};
+  return{name:nm(it.name,'.pdf'),blob:new Blob([await out.save()],{type:'application/pdf'}),enc};
 }
 function dl(blob,name){
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;
@@ -509,7 +568,7 @@ $('go').onclick=async()=>{
   if(!files.length)return alert('請先加入檔案');
   if(working)return;
   let dir=null,rep=false,repN=0;
-  if(files.length>1&&cfg.tofolder&&window.showDirectoryPicker){
+  if((files.length>1||cfg.replace)&&cfg.tofolder&&window.showDirectoryPicker){
     rep=cfg.replace;
     if(rep&&!confirm(`即將以校正後的內容「覆寫」原檔（共 ${files.length} 個檔案）。\n\n・請在下一步選擇原檔所在的資料夾\n・${cfg.backup?'原檔會先備份到該資料夾的「原檔備份」子資料夾':'未勾選備份，覆寫後無法復原'}\n\n確定要繼續嗎？`))return;
     try{dir=await showDirectoryPicker({mode:'readwrite'})}catch(e){if(e&&e.name==='AbortError')return;dir=null}
@@ -518,6 +577,7 @@ $('go').onclick=async()=>{
   working=true;
   const btn=$('go');btn.disabled=true;
   const stamp=new Date().toISOString().slice(0,10),failed=[],used={},limit=Math.max(50,cfg.zipmb)*1048576;
+  const encList=[],annotList=[];let sameN=0;
   let okN=0,batch=[],batchSize=0,part=0,lastName='';
   const flush=async last=>{
     if(!batch.length)return;
@@ -534,11 +594,15 @@ $('go').onclick=async()=>{
       try{
         const o=await proc(it,n=>ov('匯出校正中',`檔案 ${i+1}/${files.length}：${it.name}\n第 ${n}/${it.pages} 頁`,(i+(n-1)/it.pages)/files.length));
         let name=o.name;lastName=name;
+        if(o.enc)encList.push(it.name);
+        if(o.annot)annotList.push(it.name);
         if(dir&&rep){
           let fh;
           try{fh=await dir.getFileHandle(it.name)}catch(e){throw new Error('所選資料夾中找不到同名原檔')}
           const cf=await fh.getFile();
           if(cf.size!==it.file.size||cf.lastModified!==it.file.lastModified)throw new Error('資料夾內的檔案與載入的檔案不符（大小或修改時間不同），已略過');
+          if(o.same){sameN++;it.replaced=true;name=it.name}
+          else{
           if(cfg.backup){
             const bd=await dir.getDirectoryHandle('原檔備份',{create:true}),bn=await folderName(bd,it.name);
             const bw=await (await bd.getFileHandle(bn,{create:true})).createWritable();
@@ -547,6 +611,7 @@ $('go').onclick=async()=>{
           const w=await fh.createWritable();
           await w.write(o.blob);await w.close();
           it.replaced=true;name=it.name;repN++;
+          }
         }else if(dir){
           name=await folderName(dir,name);
           const w=await (await dir.getFileHandle(name,{create:true})).createWritable();
@@ -563,6 +628,9 @@ $('go').onclick=async()=>{
     }
     if(!dir&&files.length>1)await flush(true);
     let msg=dir&&rep?`完成：${repN} 個檔案已取代原檔`+(cfg.backup?'（原檔已備份至「原檔備份」）':'')+'，已自動從清單移除':dir?`完成：${okN} 個檔案已寫入所選資料夾`:files.length===1?(okN?'完成：已下載 '+lastName:''):`完成：${okN} 個檔案已匯出為 ${part} 個 ZIP`;
+    if(dir&&rep&&sameN)msg+=`；${sameN} 個檔案角度為 0°，原檔未改動`;
+    if(encList.length)msg+=`；加密 PDF 已改用 JPEG 模式：${encList.join('、')}`;
+    if(annotList.length)msg+=`；含註解且有旋轉，請確認註解位置：${annotList.join('、')}`;
     if(failed.length){msg+=(msg?'；':'')+`失敗 ${failed.length} 個：`+failed.join('、');alert('以下檔案處理失敗，已略過：\n'+failed.join('\n'))}
     $('st').textContent=msg;
   }catch(e){console.error(e);$('st').textContent='發生錯誤：'+e.message}
