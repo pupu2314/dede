@@ -10,7 +10,7 @@
         .canvas-container { position: relative; display: inline-block; margin: 0 auto; padding: 0px; overflow: visible; }
         #editor-canvas { display: block; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1); background-image: linear-gradient(45deg, #ccc 25%, transparent 25%), linear-gradient(-45deg, #ccc 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #ccc 75%), linear-gradient(-45deg, transparent 75%, #ccc 75%); background-size: 20px 20px; border-radius: 4px; }
         #overlay-canvas { position: absolute; top: 0px; left: 0px; pointer-events: none; }
-        .corner-handle { position: absolute; width: 28px; height: 28px; background-color: rgba(59, 130, 246, 0.95); border: 3px solid white; border-radius: 50%; transform: translate(-50%, -50%); cursor: grab; box-shadow: 0 4px 8px rgba(0,0,0,0.3); z-index: 10; transition: background-color 0.2s, transform 0.1s; }
+        .corner-handle { position: absolute; width: 28px; height: 28px; background-color: rgba(59, 130, 246, 0.95); border: 3px solid white; border-radius: 50%; transform: translate(-50%, -50%); cursor: grab; touch-action: none; box-shadow: 0 4px 8px rgba(0,0,0,0.3); z-index: 10; transition: background-color 0.2s, transform 0.1s; }
         .corner-handle:active { cursor: grabbing; background-color: #1d4ed8; transform: translate(-50%, -50%) scale(1.15); }
         input[type="file"] { display: none; }
 
@@ -88,9 +88,9 @@
         </div>
 
         <div id="toast-container">
-            <div id="status-toast" class="toast toast-success" style="opacity: 1;">
-                <span id="status-icon">✅</span>
-                <span id="status-text">影像引擎準備就緒</span>
+            <div id="status-toast" class="toast" style="opacity: 1;">
+                <span id="status-icon">⏳</span>
+                <span id="status-text">影像引擎載入中…</span>
             </div>
         </div>
 
@@ -116,7 +116,7 @@
                     </div>
                 </div>
                 <div class="p-3 bg-gray-50 rounded-lg border border-gray-200 text-xs text-gray-600">
-                    💡 提示：您可以將**多張圖片**拖曳至網頁中，系統會建立處理佇列。
+                    💡 提示：您可以將<strong>多張圖片</strong>拖曳至網頁中，系統會建立處理佇列。
                 </div>
             </div>
 
@@ -272,8 +272,6 @@
     <!-- 列印專用容器 -->
     <div id="print-area"></div>
 
-    <script async src="https://docs.opencv.org/4.13.0/opencv.js" onload="onOpenCvReady()"></script>
-
     <script>
         // ==========================================
         // 核心狀態變數
@@ -297,6 +295,12 @@
         let btnProcessMode = 'process'; // 'process' = 執行校正 / 'next' = 下一張
 
         let draggedIndex = null;
+        let cvReady = false;
+        let loadToken = 0;          // 每次載入新圖 +1，過期的非同步結果一律丟棄
+        let rotations = {};         // 每張圖累計旋轉角度 (0/90/180/270)
+        let manualParams = {};      // 每張圖手動調過的二值化參數
+        let dirtyFiles = {};        // 校正後又改過設定、尚未重新執行的圖
+        let collageResultURL = null; // 結果區目前顯示拼貼時的成品
 
         // ==========================================
         // 集中 DOM 元素綁定
@@ -446,11 +450,16 @@
             if (srcMat) markSettingsChanged();
         });
 
+        function onOpenCvError() {
+            updateStatus("影像引擎載入失敗，請檢查網路後重新整理頁面", "⚠️");
+        }
+
         function onOpenCvReady() {
             const onReady = () => {
+                cvReady = true;
                 updateStatus("影像引擎準備就緒", "✅", "success");
                 uploadInput.disabled = false;
-                updateCollageUI(); 
+                if (fileQueue.length) loadCurrentFile();
             };
             if (cv instanceof Promise) {
                 // 部分 opencv.js 建置的 cv 是 Promise，需先解開
@@ -463,8 +472,12 @@
             }
         }
 
-        blockSizeInput.addEventListener('input', (e) => { blockSizeVal.textContent = e.target.value; if (srcMat) markSettingsChanged(); });
-        cValueInput.addEventListener('input', (e) => { cValueVal.textContent = e.target.value; if (srcMat) markSettingsChanged(); });
+        function rememberManualParams() {
+            manualParams[currentFileIndex] = { block: blockSizeInput.value, c: cValueInput.value };
+        }
+        blockSizeInput.addEventListener('input', (e) => { blockSizeVal.textContent = e.target.value; if (srcMat) { rememberManualParams(); markSettingsChanged(); } });
+        cValueInput.addEventListener('input', (e) => { cValueVal.textContent = e.target.value; if (srcMat) { rememberManualParams(); markSettingsChanged(); } });
+        removeShadowCheck.addEventListener('change', () => { if (srcMat) markSettingsChanged(); });
 
         // --- 多檔載入核心邏輯 ---
         function handleFiles(files) {
@@ -484,6 +497,7 @@
                     loadCurrentFile();
                 } else {
                     updateNavUI(); 
+                    if (btnProcessMode === 'process' && processedResults[currentFileIndex] && !dirtyFiles[currentFileIndex]) setProcessButtonMode('next');
                 }
                 updateStatus(`已加入 ${addedCount} 張影像，共 ${fileQueue.length} 張`, "📥", "success");
             }
@@ -492,7 +506,17 @@
         function loadCurrentFile() {
             if (fileQueue.length === 0) return;
             
-            isModifiedSinceLastProcess = false; 
+            if (!cvReady) { updateNavUI(); return; }
+            const token = ++loadToken;
+            const index = currentFileIndex;
+            isModifiedSinceLastProcess = !!dirtyFiles[index];
+            collageResultURL = null;
+            // 新圖載好前先清掉舊圖，避免操作到上一張
+            if (srcMat) { srcMat.delete(); srcMat = null; }
+            corners = [];
+            editorCanvas.width = editorCanvas.width; overlayCanvas.width = overlayCanvas.width;
+            container.querySelectorAll('.corner-handle').forEach(h => h.remove());
+            [btnProcess, btnRotate90, btnRotate180, btnResetCorners, btnNextCandidate, btnResetParams, btnAddCollage, blockSizeInput, cValueInput].forEach(el => el.disabled = true);
             const file = fileQueue[currentFileIndex];
             originalFileName = file.name.replace(/\.[^/.]+$/, "");
             
@@ -506,12 +530,19 @@
             btnPrint.classList.add('hidden');
             currentResultBadge.classList.add('hidden');
 
+            const fail = () => {
+                if (token === loadToken) updateStatus(`[第 ${index+1} 張] 無法讀取此影像（格式可能不支援）`, "⚠️");
+            };
             const reader = new FileReader();
+            reader.onerror = fail;
             reader.onload = (event) => {
+                if (token !== loadToken) return;
                 const img = new Image();
+                img.onerror = fail;
                 img.onload = () => {
-                    if (srcMat) srcMat.delete();
+                    if (token !== loadToken) return;
                     srcMat = cv.imread(img);
+                    if (rotations[index]) rotateMatInPlace(rotations[index]);
 
                     if (savedCorners[currentFileIndex]) {
                         corners = JSON.parse(JSON.stringify(savedCorners[currentFileIndex]));
@@ -553,7 +584,7 @@
 
                     if(processedResults[currentFileIndex]) {
                         showProcessedResult(processedResults[currentFileIndex]);
-                        setProcessButtonMode(currentFileIndex < fileQueue.length - 1 ? 'next' : 'process');
+                        setProcessButtonMode(dirtyFiles[index] ? 'process' : 'next');
                     } else {
                         setProcessButtonMode('process');
                     }
@@ -577,6 +608,7 @@
         // 任何會影響輸出結果的設定變更，都標記為未處理並把按鈕改回「執行校正」
         function markSettingsChanged() {
             isModifiedSinceLastProcess = true;
+            dirtyFiles[currentFileIndex] = true;
             setProcessButtonMode('process');
         }
 
@@ -623,10 +655,12 @@
             }
         });
 
-        uploadInput.addEventListener('change', (e) => handleFiles(e.target.files));
+        uploadInput.addEventListener('change', (e) => { handleFiles(e.target.files); e.target.value = ''; });
 
         let dragCounter = 0;
+        const isFileDrag = (e) => !!e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
         window.addEventListener('dragenter', (e) => { 
+            if (!isFileDrag(e)) return;
             e.preventDefault(); 
             dragCounter++;
             const overlay = document.getElementById('drop-zone-overlay');
@@ -635,6 +669,7 @@
         });
         window.addEventListener('dragover', (e) => { e.preventDefault(); });
         window.addEventListener('dragleave', (e) => { 
+            if (!isFileDrag(e)) return;
             e.preventDefault(); 
             dragCounter--;
             if (dragCounter === 0) {
@@ -1446,8 +1481,11 @@
             if (m > 200 && recCValue > 8) recCValue -= 2;
             if (m < 100) recCValue += 2;
 
-            blockSizeInput.value = recBlockSize; cValueInput.value = recCValue;
-            blockSizeVal.textContent = recBlockSize + " (自動)"; cValueVal.textContent = recCValue + " (自動)";
+            const manual = manualParams[currentFileIndex];
+            blockSizeInput.value = manual ? manual.block : recBlockSize;
+            cValueInput.value = manual ? manual.c : recCValue;
+            blockSizeVal.textContent = manual ? manual.block : recBlockSize + " (自動)";
+            cValueVal.textContent = manual ? manual.c : recCValue + " (自動)";
             
             roi.delete(); gray.delete(); mean.delete(); std.delete();
         }
@@ -1469,8 +1507,7 @@
                 h.className = 'corner-handle'; h.dataset.id = i;
                 h.style.left = (c.x * scaleFactor + PADDING) + 'px';
                 h.style.top = (c.y * scaleFactor + PADDING) + 'px';
-                h.addEventListener('mousedown', startDrag);
-                h.addEventListener('touchstart', startDrag, {passive: false});
+                h.addEventListener('pointerdown', startDrag);
                 container.appendChild(h);
             });
             drawOverlay();
@@ -1490,31 +1527,38 @@
         }
 
         let activeH = null;
-        function startDrag(e) { 
-            e.preventDefault(); 
-            activeH = e.target; 
-            document.getElementById('magnifier-container').classList.remove('hidden');
-            document.addEventListener('mousemove', drag); 
-            document.addEventListener('mouseup', stopDrag); 
-            document.addEventListener('touchmove', drag, {passive: false}); 
-            document.addEventListener('touchend', stopDrag); 
+        let dragMoved = false;
+        const magContainer = document.getElementById('magnifier-container');
+        const magCanvas = document.getElementById('magnifier-canvas');
+
+        function startDrag(e) {
+            if (activeH || e.button > 0) return;
+            e.preventDefault();
+            activeH = e.currentTarget;
+            dragMoved = false;
+            magContainer.classList.remove('hidden');
+            document.addEventListener('pointermove', drag);
+            document.addEventListener('pointerup', stopDrag);
+            document.addEventListener('pointercancel', stopDrag);
         }
-        function stopDrag() { 
-            activeH = null; 
-            document.getElementById('magnifier-container').classList.add('hidden');
-            autoUpdateParams(); 
-            markSettingsChanged(); 
-            savedCorners[currentFileIndex] = JSON.parse(JSON.stringify(corners)); 
-            document.removeEventListener('mousemove', drag); 
-            document.removeEventListener('mouseup', stopDrag); 
-            document.removeEventListener('touchmove', drag); 
-            document.removeEventListener('touchend', stopDrag); 
+        function endDragListeners() {
+            activeH = null;
+            magContainer.classList.add('hidden');
+            document.removeEventListener('pointermove', drag);
+            document.removeEventListener('pointerup', stopDrag);
+            document.removeEventListener('pointercancel', stopDrag);
         }
-        
+        function stopDrag() {
+            endDragListeners();
+            if (!dragMoved) return;
+            autoUpdateParams();
+            markSettingsChanged();
+            savedCorners[currentFileIndex] = JSON.parse(JSON.stringify(corners));
+        }
+
         function drag(e) {
-            if (!activeH) return;
-            const cx = e.clientX || (e.touches && e.touches[0].clientX);
-            const cy = e.clientY || (e.touches && e.touches[0].clientY);
+            if (!activeH || !activeH.isConnected) return;
+            const cx = e.clientX, cy = e.clientY;
             const rect = container.getBoundingClientRect();
             let x = cx - rect.left; let y = cy - rect.top;
 
@@ -1522,27 +1566,35 @@
             x = Math.max(-bufferX, Math.min(x, rect.width + bufferX));
             y = Math.max(-bufferY, Math.min(y, rect.height + bufferY));
 
+            dragMoved = true;
             activeH.style.left = x + 'px'; activeH.style.top = y + 'px';
             const id = parseInt(activeH.dataset.id);
             corners[id].x = (x - PADDING) / scaleFactor;
             corners[id].y = (y - PADDING) / scaleFactor;
             drawOverlay();
 
-            const magContainer = document.getElementById('magnifier-container');
-            const magCanvas = document.getElementById('magnifier-canvas');
-            if (magCanvas) {
-                const magCtx = magCanvas.getContext('2d');
-                const magSize = 140; const zoom = 2.5; const srcSize = magSize / zoom;
-                let magLeft = cx + 30; let magTop = cy - magSize - 30;
-                if (magTop < 10) magTop = cy + 40;
-                if (magLeft + magSize > window.innerWidth) magLeft = cx - magSize - 30;
-                magContainer.style.left = magLeft + 'px'; magContainer.style.top = magTop + 'px';
-                let canvasX = x - PADDING; let canvasY = y - PADDING;
-                magCtx.fillStyle = '#e5e7eb'; magCtx.fillRect(0, 0, magSize, magSize);
-                magCtx.drawImage(editorCanvas, canvasX - srcSize/2, canvasY - srcSize/2, srcSize, srcSize, 0, 0, magSize, magSize);
-                magCtx.drawImage(overlayCanvas, canvasX - srcSize/2, canvasY - srcSize/2, srcSize, srcSize, 0, 0, magSize, magSize);
-            }
+            const magCtx = magCanvas.getContext('2d');
+            const magSize = 140; const zoom = 2.5; const srcSize = magSize / zoom;
+            let magLeft = cx + 30; let magTop = cy - magSize - 30;
+            if (magTop < 10) magTop = cy + 40;
+            if (magLeft + magSize > window.innerWidth) magLeft = cx - magSize - 30;
+            magContainer.style.left = magLeft + 'px'; magContainer.style.top = magTop + 'px';
+            const canvasX = x - PADDING, canvasY = y - PADDING;
+            magCtx.fillStyle = '#e5e7eb'; magCtx.fillRect(0, 0, magSize, magSize);
+            magCtx.drawImage(editorCanvas, canvasX - srcSize/2, canvasY - srcSize/2, srcSize, srcSize, 0, 0, magSize, magSize);
+            magCtx.drawImage(overlayCanvas, canvasX - srcSize/2, canvasY - srcSize/2, srcSize, srcSize, 0, 0, magSize, magSize);
         }
+
+        // 視窗寬度改變 (縮放、手機轉向) 時重畫編輯區
+        let resizeTimer = null, lastWidth = window.innerWidth;
+        window.addEventListener('resize', () => {
+            clearTimeout(resizeTimer);
+            resizeTimer = setTimeout(() => {
+                if (window.innerWidth === lastWidth) return;
+                lastWidth = window.innerWidth;
+                if (srcMat && !activeH) renderEditor();
+            }, 150);
+        });
 
         function applySharpen(src, level) {
             if (level === 0) return src.clone();
@@ -1565,9 +1617,10 @@
 
                 const step = 4; // 取樣加速，不影響統計穩定性
                 let hist = new Array(256).fill(0);
-                for (let i = 0; i < gray.rows; i += step) {
-                    for (let j = 0; j < gray.cols; j += step) {
-                        hist[gray.ucharPtr(i, j)[0]]++;
+                const data = gray.data, cols = gray.cols, rows = gray.rows;
+                for (let i = 0; i < rows; i += step) {
+                    for (let j = 0; j < cols; j += step) {
+                        hist[data[i * cols + j]]++;
                     }
                 }
                 gray.delete();
@@ -1635,9 +1688,11 @@
                 return;
             }
             if (!srcMat) return;
+            const token = loadToken;
             updateStatus(`正在處理 第 ${currentFileIndex+1} 張...`, "⏳");
             
             setTimeout(() => {
+                if (token !== loadToken || !srcMat) return; // 期間已切換圖片
                 let sT, dT, m, warped, cropped, rgbCropped, enhancedTemp, sharpened, finalRes;
                 try {
                     let tl = corners[0]; let tr = corners[1]; let br = corners[2]; let bl = corners[3];
@@ -1683,6 +1738,8 @@
                     // 純黑白二值影像存 PNG（無壓縮雜訊、檔案更小）；彩色/灰階照片維持 JPEG
                     const dataURL = matToDataURL(finalRes, isBinary);
                     processedResults[currentFileIndex] = dataURL;
+                    delete dirtyFiles[currentFileIndex];
+                    collageResultURL = null;
                     updateBatchUI();
                     showProcessedResult(dataURL);
 
@@ -1710,14 +1767,16 @@
 
         // 取得「目前這張」的成品：優先使用已存的結果(避免 JPEG 重複壓縮、並保留 PNG)
         function getCurrentResultURL() {
-            return processedResults[currentFileIndex] || resultCanvas.toDataURL('image/jpeg', 0.95);
+            return collageResultURL || processedResults[currentFileIndex] || resultCanvas.toDataURL('image/jpeg', 0.95);
         }
         function extOfDataURL(u) { return (typeof u === 'string' && u.startsWith('data:image/png')) ? 'png' : 'jpg'; }
 
         function showProcessedResult(dataUrl) {
             const ctx = resultCanvas.getContext('2d');
             const img = new Image();
+            const token = loadToken;
             img.onload = () => {
+                if (token !== loadToken || collageResultURL) return;
                 resultCanvas.width = img.width;
                 resultCanvas.height = img.height;
                 ctx.drawImage(img, 0, 0);
@@ -1771,7 +1830,7 @@
             checkUnprocessedFiles(() => {
                 const l = document.createElement('a'); 
                 const url = getCurrentResultURL();
-                l.download = `${originalFileName}_校正.${extOfDataURL(url)}`; 
+                l.download = `${originalFileName}_${collageResultURL ? '拼貼' : '校正'}.${extOfDataURL(url)}`; 
                 l.href = url; 
                 l.click(); 
             }, "單張下載");
@@ -1805,7 +1864,8 @@
                 printArea.appendChild(pageDiv);
             });
 
-            setTimeout(() => { window.print(); }, 200);
+            const imgs = Array.from(printArea.querySelectorAll('img'));
+            Promise.all(imgs.map(i => i.decode().catch(() => {}))).then(() => window.print());
         }
 
         btnPrint.addEventListener('click', () => {
@@ -1821,26 +1881,26 @@
             }, "批次列印");
         });
 
+        function rotateMatInPlace(angle) {
+            const codes = { 90: cv.ROTATE_90_CLOCKWISE, 180: cv.ROTATE_180, 270: cv.ROTATE_90_COUNTERCLOCKWISE };
+            const dst = new cv.Mat();
+            cv.rotate(srcMat, dst, codes[angle]);
+            srcMat.delete(); srcMat = dst;
+        }
+
         function rotateImage(mode) {
             if (!srcMat) return;
-            let dst = new cv.Mat();
-            let mapPt = null;
-            if (mode === 90) {
-                cv.rotate(srcMat, dst, cv.ROTATE_90_CLOCKWISE);
-                let oldH = srcMat.rows;
-                mapPt = (p) => ({ x: oldH - p.y, y: p.x });
-            } else if (mode === 180) {
-                cv.rotate(srcMat, dst, cv.ROTATE_180);
-                let oldW = srcMat.cols; let oldH = srcMat.rows;
-                mapPt = (p) => ({ x: oldW - p.x, y: oldH - p.y });
-            }
-            if (mapPt) {
-                corners = orderPts(corners.map(p => Object.assign(mapPt(p), { id: p.id })));
-                // 候選框清單跟著一起轉，旋轉後切換候選才不會錯位
-                const list = candidateLists[currentFileIndex];
-                if (list) list.forEach(c => { c.corners = orderPts(c.corners.map(p => mapPt(p))); });
-            }
-            srcMat.delete(); srcMat = dst;
+            const oldW = srcMat.cols, oldH = srcMat.rows;
+            const mapPt = mode === 90
+                ? (p) => ({ x: oldH - p.y, y: p.x })
+                : (p) => ({ x: oldW - p.x, y: oldH - p.y });
+            corners = orderPts(corners.map(mapPt));
+            // 候選框清單跟著一起轉，旋轉後切換候選才不會錯位
+            const list = candidateLists[currentFileIndex];
+            if (list) list.forEach(c => { c.corners = orderPts(c.corners.map(mapPt)); });
+            rotateMatInPlace(mode);
+            rotations[currentFileIndex] = ((rotations[currentFileIndex] || 0) + mode) % 360;
+            autoUpdateParams();
             markSettingsChanged(); 
             savedCorners[currentFileIndex] = JSON.parse(JSON.stringify(corners)); 
             renderEditor();
@@ -1849,7 +1909,7 @@
         btnRotate90.addEventListener('click', () => rotateImage(90));
         btnRotate180.addEventListener('click', () => rotateImage(180));
         btnResetParams.addEventListener('click', () => {
-            if (!srcMat) return; autoUpdateParams(); markSettingsChanged(); updateStatus("已還原至最佳推薦參數", "🔄", "success");
+            if (!srcMat) return; delete manualParams[currentFileIndex]; autoUpdateParams(); markSettingsChanged(); updateStatus("已還原至最佳推薦參數", "🔄", "success");
         });
 
         // ==========================================
@@ -1939,8 +1999,11 @@
             const standardW = images[0].width; const standardH = images[0].height;
             const finalW = standardW * cols; const finalH = standardH * rows;
 
-            resultCanvas.width = finalW; resultCanvas.height = finalH;
+            // 限制總像素，避免超過行動瀏覽器的畫布上限而變空白
+            const k = Math.min(1, Math.sqrt(16000000 / (finalW * finalH)));
+            resultCanvas.width = Math.floor(finalW * k); resultCanvas.height = Math.floor(finalH * k);
             const ctx = resultCanvas.getContext('2d');
+            ctx.setTransform(k, 0, 0, k, 0, 0);
             ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, finalW, finalH);
 
             for (let r = 0; r < rows; r++) {
@@ -1959,7 +2022,9 @@
             resultCanvas.classList.remove('hidden'); resultPlaceholder.classList.add('hidden');
             resultHoverOverlay.classList.remove('hidden'); btnDownload.classList.remove('hidden'); btnPrint.classList.remove('hidden');
             
-            const collageDataURL = resultCanvas.toDataURL('image/jpeg', 0.95);
+            collageResultURL = resultCanvas.toDataURL('image/jpeg', 0.95);
+            currentResultBadge.textContent = '拼貼';
+            currentResultBadge.classList.remove('hidden');
             
             updateStatus(`${numImages} 張文件 (${cols}x${rows}) 格狀拼貼合成完畢！`, "✨", "success");
             resultSection.scrollIntoView({ behavior: 'smooth' });
@@ -1967,6 +2032,8 @@
 
         btnCollageH.addEventListener('click', () => makeCollage('horizontal'));
         btnCollageV.addEventListener('click', () => makeCollage('vertical'));
+        updateCollageUI();
     </script>
+    <script async src="https://docs.opencv.org/4.13.0/opencv.js" onload="onOpenCvReady()" onerror="onOpenCvError()"></script>
 </body>
 </html>
