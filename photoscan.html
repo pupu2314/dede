@@ -164,6 +164,13 @@
                         <input type="range" id="sharpen-level" min="0" max="4" step="1" value="0" class="w-full accent-indigo-600">
                     </div>
 
+                    <label class="flex items-center justify-between gap-2 text-xs text-gray-600">去陰影方式
+                        <select id="shadow-method" class="bg-white border border-gray-300 rounded px-2 py-1">
+                            <option value="paper">紙面取樣（新）</option>
+                            <option value="median">中值模糊（原本）</option>
+                        </select>
+                    </label>
+
                     <div class="flex p-1 bg-gray-200 rounded-lg">
                         <button id="mode-bw" class="flex-1 py-1 text-xs font-medium rounded-md bg-white shadow-sm text-gray-800 transition-all">黑白模式</button>
                         <button id="mode-color" class="flex-1 py-1 text-xs font-medium rounded-md text-gray-500 hover:text-gray-700 transition-all">彩色模式</button>
@@ -355,6 +362,8 @@
         const cValueVal = document.getElementById('c-value-val');
         const sharpenLevel = document.getElementById('sharpen-level');
         const sharpenVal = document.getElementById('sharpen-val');
+        const shadowMethod = document.getElementById('shadow-method');
+        shadowMethod.addEventListener('change', () => { if (srcMat) markSettingsChanged(); });
 
         const btnModeBw = document.getElementById('mode-bw');
         const btnModeColor = document.getElementById('mode-color');
@@ -415,7 +424,7 @@
 
         // 檢查未處理檔案的輔助函式 (下載/列印時呼叫)
         function settingsKey() {
-            return [removeShadowCheck.checked, isBwMode, sharpenLevel.value].join('|');
+            return [removeShadowCheck.checked, isBwMode, sharpenLevel.value, shadowMethod.value].join('|');
         }
         function isStale(i) {
             return !!processedResults[i] && (!!dirtyFiles[i] || resultSettings[i] !== settingsKey());
@@ -502,6 +511,7 @@
             colorSettings.textContent = on ? '🎨 彩色去陰影模式已啟用' : '🎨 彩色模式（未啟用去陰影）';
             document.getElementById('shadow-off-hint').classList.toggle('hidden', on);
             [blockSizeInput, cValueInput, btnResetParams].forEach(el => el.disabled = !on || !srcMat);
+            shadowMethod.disabled = !on;
         }
         removeShadowCheck.addEventListener('change', syncParamUI);
 
@@ -1677,6 +1687,128 @@
             }
         }
 
+function paperAspect(pts, imgW, imgH) {
+  const [a, b, c, d] = pts.map(p => ({ x: p.x - imgW / 2, y: p.y - imgH / 2 }));
+  const len = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
+  const measured = Math.max(len(d, c), len(a, b)) / Math.max(len(a, d), len(b, c));
+  const ex = b.x - c.x, ey = b.y - c.y, fx = d.x - c.x, fy = d.y - c.y;
+  const gx = a.x - b.x + c.x - d.x, gy = a.y - b.y + c.y - d.y;
+  const det = ex * fy - fx * ey;
+  if (Math.abs(det) < 1e-6) return measured;
+  const p = (gx * fy - fx * gy) / det, q = (ex * gy - gx * ey) / det;
+  const ux = (1 + p) * b.x - a.x, uy = (1 + p) * b.y - a.y;
+  const vx = (1 + q) * d.x - a.x, vy = (1 + q) * d.y - a.y;
+  const S = Math.max(imgW, imgH) ** 2;           // 預設焦距²
+  const f2 = -(ux * vx + uy * vy) / (p * q);     // 由透視反推焦距²
+  const trust = (f2 > 0.3 * S && f2 < 4 * S) ? Math.min(0.85, Math.abs(p * q) * 100) : 0;
+  const f = trust ? S + (f2 - S) * trust : S;      // 單一方向傾斜時 f2 不穩，退回預設值
+  const r = Math.sqrt((ux*ux + uy*uy + f*p*p) / (vx*vx + vy*vy + f*q*q));
+  return (r / measured > 0.6 && r / measured < 1.6) ? r : measured;
+}
+
+// 紙面取樣去陰影：只用「像紙」的像素估計光照，文字與圖案處由周圍內插 (就地修改 RGB 資料)
+// 作法參考 papero-engine src/paper.ts（MIT, © 2026 Josh Puckett）
+function flattenIllumination(data, w, h) {
+    const GX = w > h ? 48 : 36, GY = w > h ? 36 : 48, N = GX * GY;
+    const luma = i => (data[i] * 3 + data[i + 1] * 6 + data[i + 2]) / 10 | 0;
+    const quantile = (hist, rank) => { let v = 0; while (v < 255 && (rank -= hist[v]) > 0) v++; return v; };
+    // 整張的紙色 (偏亮像素的平均)
+    const all = new Uint32Array(256); let total = 0;
+    for (let y = 0; y < h; y += 4) for (let x = 0; x < w; x += 4) { all[luma((y * w + x) * 3)]++; total++; }
+    const peak = quantile(all, total * 0.78);
+    const paper = [0, 0, 0]; let pn = 0;
+    for (let y = 0; y < h; y += 4) for (let x = 0; x < w; x += 4) {
+        const i = (y * w + x) * 3;
+        if (Math.abs(luma(i) - peak) > 6) continue;
+        for (let c = 0; c < 3; c++) paper[c] += data[i + c];
+        pn++;
+    }
+    for (let c = 0; c < 3; c++) paper[c] = pn ? paper[c] / pn : peak;
+    const white = Math.max(1, (paper[0] * 3 + paper[1] * 6 + paper[2]) / 10);
+
+    const field = new Float32Array(N * 3), ref = new Float32Array(N), weight = new Float32Array(N);
+    const hist = new Uint32Array(256);
+    for (let gy = 0; gy < GY; gy++) for (let gx = 0; gx < GX; gx++) {
+        const x0 = Math.floor(gx * w / GX), x1 = Math.ceil((gx + 1) * w / GX);
+        const y0 = Math.floor(gy * h / GY), y1 = Math.ceil((gy + 1) * h / GY);
+        hist.fill(0); let n = 0;
+        for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) { hist[luma((y * w + x) * 3)]++; n++; }
+        const top = quantile(hist, n * 0.77);
+        if (top < white * 0.45) continue;               // 太暗：多半是圖片或黑塊
+        let m = 0, r = 0, g = 0, b = 0;
+        for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) {
+            const i = (y * w + x) * 3;
+            if (Math.abs(luma(i) - top) > 6) continue;
+            r += data[i]; g += data[i + 1]; b += data[i + 2]; m++;
+        }
+        if (m < Math.max(3, n * 0.17)) continue;
+        r /= m; g /= m; b /= m;
+        const k = top / white;
+        if (Math.abs(r - g - (paper[0] - paper[1]) * k) + Math.abs(g - b - (paper[1] - paper[2]) * k) > 30) continue; // 色塊
+        const at = gy * GX + gx;
+        field.set([r, g, b], at * 3); ref[at] = top; weight[at] = Math.min(1, m / (0.5 * n));
+    }
+    // 灰色圖塊排除：從最亮的紙面格往外擴展，只接受亮度漸變的鄰格 (陰影是漸變的，圖塊邊界是突降)
+    const good = new Float32Array(N), queue = [];
+    for (let k = 0; k < N; k++) if (weight[k] && ref[k] >= white * 0.92) { good[k] = weight[k]; queue.push(k); }
+    while (queue.length) {
+        const k = queue.pop(), x = k % GX, y = k / GX | 0;
+        for (const [i, j] of [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]]) {
+            const n = j * GX + i;
+            if (i < 0 || j < 0 || i >= GX || j >= GY || good[n] || !weight[n]) continue;
+            if (Math.abs(ref[n] - ref[k]) > 0.08 * ref[k]) continue;
+            good[n] = weight[n]; queue.push(n);
+        }
+    }
+    // 距離加權內插；大面積缺口逐圈往內補
+    let grid = new Float32Array(N * 3); const have = new Uint8Array(N);
+    for (let y = 0; y < GY; y++) for (let x = 0; x < GX; x++) {
+        let r = 0, g = 0, b = 0, sum = 0;
+        for (let j = Math.max(0, y - 3); j <= Math.min(GY - 1, y + 3); j++)
+            for (let i = Math.max(0, x - 3); i <= Math.min(GX - 1, x + 3); i++) {
+                const k = j * GX + i, t = good[k] / ((1 + (x - i) ** 2 + (y - j) ** 2) ** 2);
+                r += t * field[k * 3]; g += t * field[k * 3 + 1]; b += t * field[k * 3 + 2]; sum += t;
+            }
+        if (sum > 0) { const at = y * GX + x; grid.set([r / sum, g / sum, b / sum], at * 3); have[at] = 1; }
+    }
+    if (!have.includes(1)) for (let k = 0; k < N; k++) { grid.set(paper, k * 3); have[k] = 1; }
+    while (have.includes(0)) {
+        const before = have.slice();
+        for (let y = 0; y < GY; y++) for (let x = 0; x < GX; x++) {
+            const at = y * GX + x; if (before[at]) continue;
+            let n = 0; const s = [0, 0, 0];
+            for (const [i, j] of [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]]) {
+                if (i < 0 || j < 0 || i >= GX || j >= GY || !before[j * GX + i]) continue;
+                for (let c = 0; c < 3; c++) s[c] += grid[(j * GX + i) * 3 + c];
+                n++;
+            }
+            if (n) { grid.set([s[0] / n, s[1] / n, s[2] / n], at * 3); have[at] = 1; }
+        }
+    }
+    // 雙線性放大光照並相除
+    for (let y = 0; y < h; y++) {
+        const fy = Math.max(0, Math.min(GY - 1, (y + 0.5) * GY / h - 0.5));
+        const j = Math.min(GY - 2, fy | 0), v = fy - j;
+        for (let x = 0; x < w; x++) {
+            const fx = Math.max(0, Math.min(GX - 1, (x + 0.5) * GX / w - 0.5));
+            const i = Math.min(GX - 2, fx | 0), u = fx - i;
+            const p = (y * w + x) * 3, a = (j * GX + i) * 3, d = a + GX * 3;
+            for (let c = 0; c < 3; c++) {
+                const t = grid[a + c] + u * (grid[a + 3 + c] - grid[a + c]);
+                const bt = grid[d + c] + u * (grid[d + 3 + c] - grid[d + c]);
+                const value = data[p + c] * 255 / Math.max(1, t + v * (bt - t));
+                data[p + c] = value > 255 ? 255 : value + 0.5 | 0;
+            }
+        }
+    }
+}
+
+        function enhanceByPaperSampling(src) {
+            let dst = src.clone();
+            flattenIllumination(dst.data, dst.cols, dst.rows);
+            return contrastStretchPercentile(dst, 0.5, 99.5);
+        }
+
         function enhanceColorDocument(src) {
             // 背景估計改用「縮小 + 中值模糊 + 放大」取代箱型模糊(box blur)，
             // 大幅降低文字邊緣暈影(halo)，背景估計也更貼近真實紙面亮度
@@ -1727,6 +1859,9 @@
                     let w = Math.max(Math.hypot(br.x-bl.x, br.y-bl.y), Math.hypot(tr.x-tl.x, tr.y-tl.y));
                     let h = Math.max(Math.hypot(tr.x-br.x, tr.y-br.y), Math.hypot(tl.x-bl.x, tl.y-bl.y));
                     if (!(w > 20 && h > 20)) throw new Error("定位範圍太小，請重新調整四個端點");
+                    const aspect = paperAspect(corners, srcMat.cols, srcMat.rows);
+                    if (w / h > aspect) h = w / aspect; else w = h * aspect;
+                    w = Math.round(w); h = Math.round(h);
 
                     sT = cv.matFromArray(4, 1, cv.CV_32FC2, [tl.x, tl.y, tr.x, tr.y, br.x, br.y, bl.x, bl.y]);
                     dT = cv.matFromArray(4, 1, cv.CV_32FC2, [0, 0, w, 0, w, h, 0, h]);
@@ -1740,7 +1875,7 @@
                     rgbCropped = new cv.Mat();
                     cv.cvtColor(cropped, rgbCropped, cv.COLOR_RGBA2RGB, 0);
 
-                    enhancedTemp = removeShadowCheck.checked ? enhanceColorDocument(rgbCropped) : rgbCropped.clone();
+                    enhancedTemp = removeShadowCheck.checked ? (shadowMethod.value === 'paper' ? enhanceByPaperSampling(rgbCropped) : enhanceColorDocument(rgbCropped)) : rgbCropped.clone();
                     sharpened = applySharpen(enhancedTemp, parseInt(sharpenLevel.value));
 
                     const isBinary = isBwMode && removeShadowCheck.checked;
